@@ -18,7 +18,6 @@ import pandas as pd
 # -------------------------
 # Config
 # -------------------------
-NIGHT_CLOSE_CUTOFF_HOUR = 8   # used by _compute_span's same-row overnight-wrap guard
 NIGHT_MAX_SPAN_HOURS = 30     # sanity cap for a cross-day orphan IN/OUT pairing - covers
                               # a single C shift up to a chained multi-shift run (e.g.
                               # G-C-A); anything longer is treated as unrelated punches,
@@ -177,24 +176,17 @@ def _format_output_datetime(dt: Optional[datetime]) -> str:
 
 def _compute_span(in_times: list, out_times: list) -> tuple:
     """
-    First-IN / last-OUT span across a set of same-date punches, with a
-    guard on the OUT-before-IN case: only treat it as a genuine overnight
-    wrap when it actually looks like one (late-evening IN, early-morning
-    OUT) - not two unrelated punches a few seconds apart, which previously
-    produced bogus ~24h "shifts"
-.
+    First-IN / last-OUT span across a set of same-date punches. If OUT is
+    at or before IN (e.g. 23:00 -> 11:00, or 11:00 -> 11:00), the OUT is
+    always treated as the next day (up to a full 24h shift).
 
     Returns (first_in, last_out, working_hours).
     """
     first_in = min(in_times) if in_times else None
     last_out = max(out_times) if out_times else None
 
-    if first_in and last_out and last_out < first_in:
-        looks_overnight = first_in.hour >= 18 and last_out.hour < NIGHT_CLOSE_CUTOFF_HOUR
-        if looks_overnight:
-            last_out = last_out + timedelta(days=1)
-        else:
-            first_in, last_out = None, None
+    if first_in and last_out and last_out <= first_in:
+        last_out = last_out + timedelta(days=1)
 
     return first_in, last_out, calculate_working_hours(first_in, last_out)
 
@@ -206,13 +198,10 @@ def resolve_night_shift_pairs(punch_rows: dict, emp_dates: dict) -> dict:
     covering any crossing shift or back-to-back shift chain (C, B+C, G-C-A,
     etc.), not just a fixed set of shift-hour windows.
 
-    A day D is a candidate if it has an orphan IN (no OUT on the same row),
-    as long as D has no other row that is already a *complete* shift (IN and
-    OUT both present) - duplicate/stray punches around the night IN are
-    fine, only a genuine finished shift blocks pairing (that's a separate
-    double-shift/long-day case, left untouched rather than guessed at). If D
-    has more than one such orphan IN (duplicate taps), the FIRST (earliest)
-    is used as the true start.
+    A day D is a candidate if it has an orphan IN (no OUT on the same row).
+    Other rows on D (including complete shifts, e.g. a G shift before the
+    night IN) do not block pairing. If D has more than one such orphan IN
+    (duplicate taps), the FIRST (earliest) is used as the true start.
 
     It is closed by day D+1's leading run of orphan OUTs (no IN) - i.e.
     whatever OUT punch(es) come next chronologically, before any new IN
@@ -230,15 +219,6 @@ def resolve_night_shift_pairs(punch_rows: dict, emp_dates: dict) -> dict:
         for date_str in sorted(dates):
             rows = punch_rows[(emp_id, date_str)]
 
-            # Only resolve a night-shift crossing when day D has no separate
-            # completed shift already (a row with both IN and OUT). That is
-            # a double-shift / long-day case that needs its own separate
-            # policy decision - leave it untouched rather than guess how to
-            # combine the two. Other incomplete/duplicate punches that day
-            # do not block pairing.
-            if any(r["in"] and r["out"] for r in rows):
-                continue
-
             candidate_rows = [r for r in rows if r["in"] and not r["out"]]
             if not candidate_rows:
                 continue
@@ -254,7 +234,7 @@ def resolve_night_shift_pairs(punch_rows: dict, emp_dates: dict) -> dict:
             # leading run of orphan OUTs (no IN) - that run is the (possibly
             # duplicated) closing scan. The moment a row with an IN shows up,
             # D+1's own new activity has started, so stop there.
-            ordered_next = sorted(next_rows, key=lambda r: r["out"] or r["in"])
+            ordered_next = sorted(next_rows, key=lambda r: r["in"] or r["out"])
             closing_run = []
             for r in ordered_next:
                 if r["in"]:
@@ -359,11 +339,16 @@ def clean_daily_inout30(input_path: str, output_path: str, company: str = None, 
             duplicate_count += 1
 
         is_night = key in night_pairs
+        if not rows and not is_night:
+            # Every punch on this date was the closing OUT of the previous
+            # day's night shift - no activity of its own, so no record.
+            continue
+
         if is_night:
-            # The whole day's hours are just this one cross-midnight shift;
-            # any other stray/duplicate punches left in `rows` for day D
-            # (which didn't block pairing) are not separately counted.
-            first_in, last_out = night_pairs[key]
+            # First IN of day D (e.g. an earlier G shift, or the night IN
+            # itself) to the next-day closing OUT of the night shift.
+            night_in, last_out = night_pairs[key]
+            first_in = min([night_in] + [r["in"] for r in rows if r["in"]])
             work_hours_decimal = calculate_working_hours(first_in, last_out)
             # Shift by punch-in time: a 21-23h start is a genuine C shift; a
             # 13-15h start that runs past midnight is a B+C double shift, so
