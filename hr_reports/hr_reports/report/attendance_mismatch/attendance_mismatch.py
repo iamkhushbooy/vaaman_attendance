@@ -110,6 +110,20 @@ def is_equivalent(
         "c-off": "compensatory off",
         "c off": "compensatory off",
     }
+    # ML = Medical Leave -> Special Leave (SPL)
+    if hr == "ml":
+        return (
+            sys_ == "on leave"
+            and leave_type in (
+                "special leave",
+                "spl",
+            )
+        )
+    if hr in leave_code_mapping:
+        return(
+            sys_ == "on leave"
+            and leave_type == leave_code_mapping[hr]
+        )
 
     # -----------------------------------------------------------------------
     # PL / L / Leave / On Leave
@@ -120,6 +134,7 @@ def is_equivalent(
     if hr in (
         "pl",
         "l",
+        "el",
         "leave",
         "on leave",
     ):
@@ -1113,6 +1128,28 @@ def execute(filters=None):
             [],
             LEGEND_HTML
         )
+    # FILTER 3: BRANCH
+    # ============================================================
+    if branch:
+        selected_branch = str(branch).strip()
+        hr_df["_employee_branch"] = (
+            hr_df["Employee"]
+            .astype(str)
+            .str.strip()
+            .str.strip('"')
+            .map(
+                lambda emp: (
+                    employee_master_details.get(emp, {})
+                    .get("branch", "")
+                )
+            )
+        )
+        hr_df = hr_df[
+            hr_df["_employee_branch"]
+            .astype(str)
+            .str.strip()
+            == selected_branch
+        ]
 
     # ============================================================
     # Existing date range logic
@@ -1918,7 +1955,7 @@ def execute(filters=None):
 
                     else:
 
-                        cell_remark = "AB|H"
+                        cell_remark = "AB|NF"
 
                 elif is_holiday_date:
 
@@ -2180,7 +2217,7 @@ def execute(filters=None):
                 # ----------------------------------------------------
                 # 5. TOTAL LEAVE (Leave aur Jamshedpur leave codes: CL, SL, PL, FL, CO)
                 # ----------------------------------------------------
-                elif manual_short in ("L", "LEAVE", "CL", "SL", "FL", "PL", "CO", "C-OFF"):
+                elif manual_short in ("L", "LEAVE", "CL", "SL", "FL", "PL", "CO", "C-OFF" , "ML", "EL"):
                     total_leave += 1
     
                 # ----------------------------------------------------
